@@ -1,0 +1,276 @@
+# ============================================================================
+# simulation.toml — 模擬參數（key 對應 config.py 的 SimulationConfig / UIConfig 等欄位）
+# 改完重啟伺服器生效；缺少的 key（或整個檔）回退 config.py 預設值。
+# LLM 連線設定（vLLM URL、模型）在 .env，由 src/llm_server/llm_config.py 讀取。
+# ============================================================================
+
+# ----- 模擬時間 -----
+[time]
+max_steps = 60          # 總週期數
+step_minutes = 1        # 每週期代表幾分鐘
+
+# ----- agent 規模與起訖 -----
+[agents]
+nb_agents = 0                      # 預設事件車數（前端可在 [ui] 範圍內覆寫）
+destination_town_name = "安定區"     # 球場 point 載入失敗時的 fallback 終點
+default_origin_town = "東區"         # 解析失敗時的 fallback 生成行政區
+county_name = "臺南市"
+
+# ----- 感知 / 移動 / 抵達 -----
+[perception]
+perception_radius_m = 300.0             # 感知半徑（公尺）
+arrival_distance_threshold_m = 100      # 抵達判定容差（公尺）；僅 legacy 引擎（UXsim 以走到終點節點為抵達）
+arrival_radius_m = 600                   # 球場抵達圈半徑（公尺）：事件車終點分散到圈內節點；圈內無節點→單一球場節點
+arrival_gates_per_car = 5                # 從離出發地最近的 K 個圈內節點中挑一個當終點；1=只挑最近
+crowded_speed_factor = 0.55             # 壅塞時速度乘數；僅 legacy 引擎
+missing_road_speed_cap_kmh = 60.0       # 無速限資料路段的速度上限；僅 legacy 引擎
+crowded_road_threshold = 0.6            # congestion_proxy ≥ 此值視為壅塞（觸發 LLM 重決策；UXsim avoid_congestion 的避開集合）
+nearby_mode = "grid"                    # 鄰近車數估法：grid（空間網格、O(n)）| exact（全比對、O(n²)）
+town_mode = "node"                      # current_town 估法：node（所在節點所屬區、O(1)）| exact（點在多邊形、O(車數×區數)）
+
+# ----- 預設移動偏好（agent 初始值）-----
+# time/distance/comfort/capacity 為路徑權重（相對大小決定取向）；路徑權重僅 legacy 引擎使用。
+[movement]
+default_vehicle_type = "car"            # "car" or "motorcycle"
+default_desired_speed_kmh = 40.0        # agent 期望速度
+default_speed_car_kmh = 45.0            # 汽車偏好速度
+default_speed_moto_kmh = 35.0           # 機車偏好速度
+default_route_randomness = 0.15
+default_comfort_weight = 0.20
+default_time_weight = 0.45
+default_distance_weight = 0.25
+default_capacity_weight = 0.10
+default_road_type_preference = ["primary", "secondary", "tertiary", "residential"]
+
+# ----- 三種 action_mode 的數值 + 路徑策略 -----
+# 以下權重與策略旗標僅 legacy 引擎（UXsim 以 [perception].crowded_road_threshold 決定避開）。
+# 旗標：congestion_penalty 壅塞懲罰倍率 | avoid_threshold 硬避開門檻（≥1 停用）| road_class_bias 偏好幹道
+#      | recompute_on_crowded 壅塞時重算路徑 | route_randomness 邊成本隨機微擾。詳見 docs/ACTION_MODES_zh-TW.md。
+
+[action_modes.fast]              # 最短時間：無視壅塞
+desired_speed_kmh = 100.0
+time_weight = 0.70
+distance_weight = 0.20
+comfort_weight = 0.05
+capacity_weight = 0.05
+route_randomness = 0.05
+
+[action_modes.tolerate_congestion]   # 塞了也不改道
+desired_speed_kmh = 80.0
+time_weight = 0.55
+distance_weight = 0.30
+comfort_weight = 0.10
+capacity_weight = 0.05
+recompute_on_crowded = false
+route_randomness = 0.05
+
+[action_modes.avoid_congestion]  # 避開壅塞路段
+desired_speed_kmh = 80.0
+time_weight = 0.20
+distance_weight = 0.10
+comfort_weight = 0.25
+capacity_weight = 0.45
+congestion_penalty = 3.0
+avoid_threshold = 0.6
+route_randomness = 0.20
+
+# ----- 道路流量 -----
+[roads]
+active_road_min_flow = 1                 # flow ≥ 此值算「使用中道路」
+road_flow_high_threshold = 8             # 目前程式未使用
+road_flow_medium_threshold = 3           # 目前程式未使用
+
+# ----- 決策核心（事件車）-----
+# rule＝確定性規則式；llm＝LLM 認知核心（需 vLLM）。前端可隨時切換；見 decisions/registry.py。
+# 規則式也是 LLM 失敗時的 fallback；背景車（[ambient]）一律規則式。
+[llm]
+use_llm = true               # 預設決策核心：true＝LLM，false＝規則式
+
+# ----- 旅次記憶 -----
+# 每步量化感知 → 質性標籤的門檻；標籤文字定義在 domain/agent.py。見 docs/MEMORY_zh-TW.md。
+[memory]
+feel_congested_proxy = 0.6   # 當步 congestion_proxy ≥ 此值（或被判定壅塞）→「壅塞」
+feel_normal_proxy = 0.3      # ≥ 此值 →「普通」；否則「順暢」
+moved_stalled_kmh = 5.0      # 有效速度（位移÷週期時間）< 此值 →「停滯」
+moved_slow_kmh = 15.0        # < 此值 →「緩慢」；否則「前進中」
+smoothness_rough_proxy = 0.6 # 整趟平均 congestion_proxy ≥ 此值 →「不順」
+smoothness_mid_proxy = 0.3   # ≥ 此值 →「中等」；否則「順暢」
+congested_spots_max = 5      # 記憶中最多保留幾個塞過的地點
+distance_decimals = 1        # remaining 距離顯示小數位數
+
+# ----- 送 LLM 的環境感知 -----
+# 質性門檻沿用 [memory] 的 feel_*。見 docs/ENVIRONMENT_zh-TW.md。
+[perception_context]
+hotspots_top_k = 5            # 全域 congestion_hotspots 取前幾個最塞的行政區
+lookahead_distance_m = 500  # road_ahead 往前看的距離（公尺）；僅 legacy 引擎（UXsim 看朝終點的下一條 link）
+speed_free_ratio = 0.8       # speed/速限 ≥ 此值 →「自由流」
+speed_slow_ratio = 0.5       # ≥ 此值 →「略慢」；否則「壅塞緩行」
+
+# ----- agent persona 原型池 -----
+# 原型數上限，與車數分離：首次分批由 LLM 生成並存檔重用；車數超過時循環套用（pool[i % len]）。
+# 前端「重新生成人物」可整批重生。
+[profile]
+pool_size = 500                 # persona 原型數上限
+
+# ----- 規模化（事件觸發 LLM 決策 + 並行批次）-----
+# LLM 模式下只在踩到壅塞/前方塞時才重決 action_mode。見 docs/SCALING_zh-TW.md。
+[scaling]
+event_triggered_decisions = true   # false＝每步對全部 agent 決策
+cooldown_minutes = 10              # 同車 LLM 重決策間隔（模擬分鐘）
+reroute_cooldown_minutes = 10      # 同車重算路徑間隔（模擬分鐘）
+batch_size = 100                    # 每批最多幾個 agent（另受 [llm_budget] 限制）
+concurrency = 96                    # 同時並行幾批
+cache_network = true               # 跨連線/重設快取已解析的路網與節點索引（不改結果）
+init_workers = 16                   # init 路由並行程序數（≤1=單程序）；僅 legacy 引擎
+parallel_init_min_agents = 200     # 車數達此值才並行 init；僅 legacy 引擎
+route_trees = true                  # 反向終點樹路由（false＝逐車 find_path）；僅 legacy 引擎
+profile_steps = true                # 每步印分段耗時（純量測、不改結果）
+
+# ----- LLM token 預算 -----
+# 依預算反推安全 batch（≤ [scaling].batch_size），避免 prompt 超過 max_model_len。
+# 實測建議值：python -m llm_abm_simulator.calibrate。見 docs/SCALING_zh-TW.md。
+[llm_budget]
+max_model_len = 8192          # 對齊 vLLM --max-model-len
+reserve_output_tokens = 1024  # 為輸出保留的 token
+prompt_overhead_tokens = 800  # 模板+全域等固定開銷估計（token）
+chars_per_token = 2.0         # 字元→token 粗估比（保守）
+
+# ----- 事件需求生成（重力模型分配出生地）-----
+# 人口來源 data/gis/town_population.csv；停用或無人口資料 → 回退既有出生地指派。見 docs/DEMAND_zh-TW.md。
+[demand]
+enabled = true       # 是否用重力模型決定出生地
+beta = 0.08          # 距離衰減係數；越大越集中在近場館的區
+decay = "exp"        # "exp"：exp(−beta·d_km) | "power"：d_km^(−beta)
+min_distance_km = 0.5  # 距離下限，避免 d→0 權重爆掉
+dest_pool_per_capita = 1000  # 稀疏終點池：每區 ceil(人口/此值) 個節點；0/負=停用。搭配 [uxsim].sparse_route_search
+
+# ----- 背景常態交通流（ambient）-----
+# 雙邊重力 OD（沿用 [demand].beta/decay）；規則式核心、無記憶；無人口資料自動停用。見 docs/AMBIENT_zh-TW.md。
+[ambient]
+enabled = true       # 是否注入背景常態車流
+count = 0           # 穩態背景車數（前端可在 0..max_count 覆寫；0＝無背景車）
+respawn = true       # 抵達後以新 OD 重生（false＝抵達即停）
+max_count = 100000      # 前端/介入可設的背景車上限
+
+# ----- 事件車分批出發 -----
+# 出發時間在 [0, window_minutes] 內依 profile 抽樣（seeded）；背景車不分批。見 docs/DEMO_FEATURES_zh-TW.md。
+[departure]
+window_minutes = 30      # 出發視窗（分鐘）；0＝全部同時出發
+profile = "uniform"     # uniform | front_loaded（早到多）| peak（接近開賽多）
+
+# ----- 散場（egress）-----
+# 前端「宣告散場」後，已抵達的事件車在視窗內錯開離場返家。見 docs/EGRESS_zh-TW.md。
+[egress]
+destination = "residence"   # residence（回居住地；對不到則人口加權抽）| origin（回出生地）
+window_minutes = 5          # 錯開離場視窗（分鐘）
+profile = "peak"            # peak（集中在前段）| uniform | gradual
+extend_minutes = 60         # 宣告散場後最多延長幾分鐘（UXsim World 建立時預留，佔記憶體；全部返家即提早結束；0＝不延長）
+
+# ----- RAG 知識庫 -----
+# 啟動時預載的知識檔（相對專案根目錄）；[]＝不預載。示範檔為虛構資料；只注入 LLM 決策。
+[rag]
+preload = ["data/rag/demo_knowledge_stadium_traffic_en.md"]
+
+# ----- 可重現性 -----
+[reproducibility]
+seed = 42                    # 同 seed → 同軌跡
+
+# ----- 路網來源 -----
+[network]
+allow_osm_download = true    # bundle 路網不存在時是否用 OSMnx 下載
+synthetic_grid_size = 12     # synthetic fallback 網格邊長節點數
+
+# ----- 紅綠燈號誌 -----
+# 節點/相位軸/offset 來自 data/tainan_signals.json；台南無真實時相，cycle_s / yellow_s 為合成值。
+# 停用或檔案不存在 → 無號誌。見 spatial/signals.py。
+[signals]
+enabled = true       # 是否啟用號誌停等
+cycle_s = 90.0       # 號誌週期秒（兩相位各約一半）
+yellow_s = 3.0       # 每相位末尾黃燈/清道秒（兩組皆紅）
+
+# ----- 前端控制範圍（同時是後端 clamp）-----
+[ui]
+speed_min = 0.5              # speed_*：目前前端無速度控制，僅後端 set_speed 指令 clamp 用
+speed_max = 5.0
+speed_step = 0.5
+speed_default = 1.0
+agents_min = 5              # 事件車數下限
+agents_max = 25000           # 事件車數上限
+agents_step = 5
+# 車數 ≤ render_individual_max → 全部送前端；超過則只送可視範圍，zoom < agent_min_zoom 時不送車。
+render_individual_max = 1500
+agent_min_zoom = 14
+queue_render = true   # 等紅燈車沿進場道錯開顯示（只改畫面、不動物理）
+# 週期數 / 每週期分鐘（改了需重設）
+steps_min = 6
+steps_max = 240
+steps_step = 6
+step_minutes_options = [1, 2, 5, 10]
+
+# ----- 各 OSM highway 型別的速限 / 車道 -----
+# 建網時優先用 OSM maxspeed/lanes，缺值才用本表；值烤進 graphml，改了需重建：
+#   python -m llm_abm_simulator.spatial.build_roads [--synthetic]
+# 容量由 [uxsim].jam_density × lanes 決定。
+[highway_specs.motorway]
+speed_car = 150
+speed_moto = 150
+lanes = 6
+
+[highway_specs.trunk]
+speed_car = 100
+speed_moto = 100
+lanes = 6
+
+[highway_specs.primary]
+speed_car = 100
+speed_moto = 100
+lanes = 6
+
+[highway_specs.secondary]
+speed_car = 100
+speed_moto = 100
+lanes = 6
+
+[highway_specs.tertiary]
+speed_car = 100
+speed_moto = 100
+lanes = 4
+
+[highway_specs.residential]
+speed_car = 80
+speed_moto = 80
+lanes = 4
+
+[highway_specs.unclassified]
+speed_car = 80
+speed_moto = 80
+lanes = 4
+
+[highway_specs.service]
+speed_car = 70
+speed_moto = 70
+lanes = 4
+
+# 未列出的 highway 型別套用此預設
+[highway_specs.default]
+speed_car = 80
+speed_moto = 80
+lanes = 4
+
+# ----- UXsim 後端（預設引擎；LLM_ABM_ENGINE=legacy 時不生效）-----
+[uxsim]
+deltan = 1                    # 車輛聚合單位（1=每車獨立，個體決策必需）
+jam_density = 0.2             # 堵塞密度 veh/m/lane
+dev_crop_km = 0              # 開發用裁切半徑（以球場為心；0=全市；env UXSIM_DEV_CROP_KM 可覆寫）
+reaction_time = 1            # 跟車反應時間 s
+route_choice_principle = "homogeneous_DUO"
+duo_update_time = 1800        # 路徑重算間隔 s
+duo_update_weight = 0.5      # 換到新最短路的強度 λ
+duo_noise = 0.01             # 路徑選擇隨機擾動
+route_choice_update_gradual = false
+instantaneous_TT_timestep_interval = 5
+no_cyclic_routing = true    # 禁止重複經過同節點
+hard_deterministic_mode = true  # 無隨機（可重現）
+sparse_route_search = true   # 只對實際終點算最短路（結果相同、城市尺度加速）；搭配 [demand].dest_pool_per_capita
+vehicle_logging_interval = -1  # -1 關掉每步每車軌跡記錄（防 OOM；保留換 link 記錄）；>1=取樣
+reduce_memory_route_pref = true  # 車抵達後刪除其 route_pref（省記憶體）

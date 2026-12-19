@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm_abm_simulator"
+version = "0.1.0"
+description = "LLM-driven mesoscopic traffic agent-based model of Tainan on UXsim, with an interactive web demo and an in-process LLM decision pipeline (llm_server)."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    # 模擬器（llm_abm_simulator）：GIS / 路網 / web
+    "geopandas>=0.14",
+    "shapely>=2.0",
+    "pyproj>=3.6",
+    "networkx>=3.2",
+    "osmnx>=1.9",        # 全台南路網首次啟動自動下載建檔需要（已從 optional 移入基本依賴）
+    "uxsim>=1.13",       # 物理/路由後端（UXsim 引擎，預設後端；見 docs/ARCHITECTURE.md）。會拉 pandas/matplotlib/pyqt5 等
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "websockets>=12.0",
+    "requests>=2.31",
+    # LLM 決策伺服器（llm_server）：RAG / schema / .env
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
+    "scikit-learn>=1.3",
+    "numpy>=1.26",
+    "langchain-text-splitters>=0.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+# uxsim → pyqt5 → pyqt5-qt5 的「最新版」只有 Linux/mac wheel；本機（Windows）開發也要能解環境，
+# 故要求 uv 解析時須同時滿足 Windows，迫使它選有 win wheel 的相容版本（uxsim 物理不需要最新 Qt）。
+[tool.uv]
+required-environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+
+# 套件原始碼放在 src/ 之下（src layout）。find 會自動探索 llm_abm_simulator 與 llm_server。
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# 把 llm_server 的 prompt 範本一起打包（wheel build 用；從原始碼執行時是用檔案系統路徑找）。
+[tool.setuptools.package-data]
+llm_server = ["prompts/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

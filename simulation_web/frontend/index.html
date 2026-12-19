@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLM-abm 互動式交通模擬平台</title>
+
+  <!-- 字型：Inter（數字/英文）+ Noto Sans TC（中文），失敗則退系統字 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <!-- 圖示字型：Tabler outline（取代 UI emoji），失敗則只少了圖示、文字仍在 -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css" integrity="sha384-PwEnNZvp50/uDLtKrd1s2D4Xe/y+fCVtEigigjik/PgHlDXUF1uJ32m7guk/XWYV" crossorigin="anonymous" />
+
+  <!-- Leaflet 地圖 -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <!-- Chart.js 圖表 -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous"></script>
+
+  <link rel="stylesheet" href="index.css" />
+</head>
+<body>
+  <!-- ── 頂列：品牌 / 播放控制 / 執行心跳 / 連線 / 忙碌條 ── -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">⚾</span>
+      <div class="brand-text">
+        <h1>LLM-abm 互動式交通模擬平台</h1>
+        <p class="subtitle">LLM 驅動的 Agent-Based 交通數位分身 · 特殊活動交通衝擊分析 · 臺南亞太棒球場</p>
+      </div>
+    </div>
+
+    <div class="transport" role="group" aria-label="模擬播放控制">
+      <button id="btn-start" class="tbtn tbtn-primary" data-tip="開始 / 繼續"><i class="ti ti-player-play" aria-hidden="true"></i><span>開始</span></button>
+      <button id="btn-pause" class="tbtn" data-tip="暫停"><i class="ti ti-player-pause" aria-hidden="true"></i></button>
+      <button id="btn-step" class="tbtn" data-tip="單步"><i class="ti ti-player-skip-forward" aria-hidden="true"></i></button>
+      <button id="btn-reset" class="tbtn tbtn-danger" data-tip="重設"><i class="ti ti-refresh" aria-hidden="true"></i></button>
+    </div>
+
+    <div class="top-status">
+      <div id="run-state" class="run-state run-idle">
+        <span class="run-dot" aria-hidden="true"></span>
+        <span id="run-state-text">待命</span>
+      </div>
+      <div class="conn">
+        <span id="conn-dot" class="dot dot-off"></span>
+        <span id="conn-text">連線中…</span>
+      </div>
+    </div>
+
+    <div id="busy-bar" class="busy-bar" aria-hidden="true"><span class="busy-fill"></span></div>
+  </header>
+
+  <main class="layout" id="layout">
+    <!-- ── 左：控制面板 ── -->
+    <aside class="panel panel-left">
+      <section class="card">
+        <h2><i class="ti ti-adjustments-horizontal" aria-hidden="true"></i> 模擬設定</h2>
+
+        <label class="field">
+          <span>場景（圖層）</span>
+          <div class="select-wrap"><i class="ti ti-stack-2" aria-hidden="true"></i><select id="scenario-select"></select></div>
+        </label>
+        <button id="btn-upload-scenario" class="btn btn-block"><i class="ti ti-upload" aria-hidden="true"></i> 上傳場景</button>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-head">事件車數量</span>
+            <input id="agents" type="number" inputmode="numeric" min="5" max="20000" step="5" value="10" />
+          </label>
+          <label class="field">
+            <span class="field-head">背景常態車流</span>
+            <input id="ambient" type="number" inputmode="numeric" min="0" max="600" step="20" value="40" />
+          </label>
+        </div>
+        <p class="hint">常態背景車流（重力 OD）；0＝關閉。</p>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-head">週期數</span>
+            <input id="steps" type="number" inputmode="numeric" min="6" max="240" step="6" value="36" />
+          </label>
+          <label class="field">
+            <span>每週期分鐘</span>
+            <div class="select-wrap"><i class="ti ti-clock" aria-hidden="true"></i><select id="step-minutes"></select></div>
+          </label>
+        </div>
+
+        <button id="btn-apply" class="btn btn-block"><i class="ti ti-check" aria-hidden="true"></i> 套用設定</button>
+        <p class="hint">調整參數後套用（進行中需先重設）。</p>
+      </section>
+
+      <section class="card">
+        <h2><i class="ti ti-current-location" aria-hidden="true"></i> 車流監測器</h2>
+        <div class="det-dock">
+          <div id="det-pegman" class="det-pegman" draggable="true" title="按住拖曳到地圖的路上放開即放置">
+            <i class="ti ti-device-cctv" aria-hidden="true"></i>
+          </div>
+          <div class="det-dock-text">
+            <b id="detector-count">已放置 0 隻監測器</b>
+            <span class="hint">拖相機到地圖路上放開即放置（自動吸附最近道路）；放好後按「套用設定」生效。</span>
+          </div>
+        </div>
+        <button id="btn-detector-clear" class="btn btn-block"><i class="ti ti-trash" aria-hidden="true"></i> 清除全部監測器</button>
+      </section>
+
+      <section class="card">
+        <h2><i class="ti ti-brain" aria-hidden="true"></i> 決策核心</h2>
+        <div class="seg" role="group" aria-label="決策核心">
+          <button id="mode-mock" class="seg-btn" title="Rule-based core / paper baseline"><i class="ti ti-settings-2" aria-hidden="true"></i> 規則式</button>
+          <button id="mode-llm" class="seg-btn active"><i class="ti ti-sparkles" aria-hidden="true"></i> LLM</button>
+        </div>
+        <p class="hint" id="mode-hint">LLM：依人格與感知決策（預設）；規則式為 fallback／對照基線。</p>
+
+        <div class="llm-only">
+          <label class="field">
+            <span>LLM 模型 <em>（整套 LLM 共用）</em></span>
+            <div class="llm-pick">
+              <select id="llm-model"></select>
+            </div>
+            <p class="hint" id="llm-model-hint"></p>
+          </label>
+
+          <button id="btn-regen-profiles" class="btn btn-block"><i class="ti ti-users" aria-hidden="true"></i> 重新生成人物</button>
+          <p class="hint">重生 persona 原型池。</p>
+
+          <div class="btn-grid cols-2">
+            <button id="btn-edit-prompts" class="btn"><i class="ti ti-edit" aria-hidden="true"></i> Prompts</button>
+            <button id="btn-rag" class="btn"><i class="ti ti-file-upload" aria-hidden="true"></i> Upload Documents</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2><i class="ti ti-chart-dots-3" aria-hidden="true"></i> 進出場時間型態</h2>
+
+        <label class="field">
+          <span>進場出發型態</span>
+          <div class="select-wrap"><i class="ti ti-clock-play" aria-hidden="true"></i><select id="departure-profile">
+            <option value="uniform">均勻分散</option>
+            <option value="front_loaded">早到偏多</option>
+            <option value="peak">接近開賽尖峰</option>
+          </select></div>
+        </label>
+
+        <label class="field">
+          <span class="field-head">進場出發視窗（分鐘）</span>
+          <input id="departure-window" type="number" inputmode="numeric" min="0" max="240" step="5" value="0" />
+          <p class="hint">事件車在此視窗內陸續出發；0＝同時出發。</p>
+        </label>
+
+        <label class="field">
+          <span>散場離場型態</span>
+          <div class="select-wrap"><i class="ti ti-clock-pause" aria-hidden="true"></i><select id="egress-profile">
+            <option value="peak">一窩蜂</option>
+            <option value="uniform">均勻分散</option>
+            <option value="gradual">拖長疏散</option>
+          </select></div>
+        </label>
+
+        <label class="field">
+          <span class="field-head">散場離場視窗（分鐘）</span>
+          <input id="egress-window" type="number" inputmode="numeric" min="0" max="240" step="5" value="5" />
+        </label>
+
+        <label class="field">
+          <span>散場目的地</span>
+          <div class="select-wrap"><i class="ti ti-home-2" aria-hidden="true"></i><select id="egress-destination">
+            <option value="residence">回居住地</option>
+            <option value="origin">回出發地</option>
+          </select></div>
+        </label>
+
+        <label class="field">
+          <span>跨旅次記憶（進場經驗影響散場）</span>
+          <div class="select-wrap"><i class="ti ti-history" aria-hidden="true"></i><select id="egress-carry-memory">
+            <option value="1">開啟</option>
+            <option value="0">關閉</option>
+          </select></div>
+        </label>
+
+        <p class="hint">改後按上方「套用設定」生效；散場開始時間用「活動階段」的宣告散場。開／關跨旅次記憶可同 seed 比較散場路徑差異。</p>
+      </section>
+
+      <section class="card">
+        <h2><i class="ti ti-stack-2" aria-hidden="true"></i> Layers</h2>
+        <div class="layers-list">
+          <label class="lg-toggle" title="放大到街區層級才會顯示號誌"><input id="toggle-signals" type="checkbox" checked /> <i class="ti ti-traffic-lights" aria-hidden="true"></i> 號誌</label>
+          <label class="lg-toggle" title="顯示/隱藏背景常態車流"><input id="toggle-ambient" type="checkbox" checked /> <i class="ti ti-car-4wd" aria-hidden="true"></i> 背景車流</label>
+          <label class="lg-toggle" title="顯示/隱藏球場抵達圈（事件車終點分散於此圈內的停車節點）"><input id="toggle-arrival-circle" type="checkbox" checked /> <span class="lg lg-arrival" aria-hidden="true"></span> 抵達圈</label>
+        </div>
+      </section>
+
+      <section class="card phase-card">
+        <h2><i class="ti ti-calendar-event" aria-hidden="true"></i> 活動階段</h2>
+        <div class="phase-flow">
+          <span class="phase-step active" id="phase-ingress"><i class="ti ti-building-stadium" aria-hidden="true"></i> 進場</span>
+          <i class="ti ti-arrow-right phase-arrow" aria-hidden="true"></i>
+          <span class="phase-step" id="phase-egress"><i class="ti ti-home" aria-hidden="true"></i> 散場</span>
+        </div>
+        <button id="btn-egress" class="btn btn-block btn-go" disabled><i class="ti ti-door-exit" aria-hidden="true"></i> 宣告散場開始</button>
+        <p class="hint">比賽結束後宣告散場 → 車輛陸續離場返家。</p>
+      </section>
+    </aside>
+
+    <!-- 可拖曳分隔條：調整左控制面板寬度（雙擊還原） -->
+    <div class="gutter gutter-v" id="gutter-left" title="拖曳調整寬度，雙擊還原"></div>
+
+    <!-- ── 中：地圖（最大）＋ 底部資料面板 ── -->
+    <section class="stage">
+      <div class="map-wrap">
+        <div id="map"></div>
+
+        <!-- 浮動 KPI 列（玻璃質感，疊在地圖上方） -->
+        <div class="kpi-bar" id="kpi-bar">
+          <div class="kpi"><span>週期</span><b id="m-cycle">0 / 36</b></div>
+          <div class="kpi"><span>已歷時</span><b id="m-elapsed">0 分</b></div>
+          <div class="kpi"><span>決策核心</span><b id="m-source">規則式</b></div>
+          <div class="kpi"><span>事件已抵達</span><b id="m-arrived">0</b></div>
+          <div class="kpi"><span>已返家</span><b id="m-home">0</b></div>
+          <div class="kpi"><span>未出發</span><b id="m-pending">0</b></div>
+          <div class="kpi"><span>背景車</span><b id="m-ambient">0</b></div>
+          <div class="kpi"><span>壅塞路段</span><b id="m-crowded">0</b></div>
+          <div class="kpi"><span>平均壅塞</span><b id="m-avgcong">0.00</b></div>
+        </div>
+
+        <!-- 圖例 -->
+        <div class="legend">
+          <div class="lg-title">道路壅塞</div>
+          <div><span class="lg lg-green"></span>順暢</div>
+          <div><span class="lg lg-yellow"></span>輕度</div>
+          <div><span class="lg lg-orange"></span>壅塞</div>
+          <div><span class="lg lg-red"></span>嚴重</div>
+          <div class="lg-sep"></div>
+          <div class="lg-title">事件車狀態</div>
+          <div><span class="lg-dot lg-ag-move"></span>移動中</div>
+          <div><span class="lg-dot lg-ag-wait"></span>等紅燈</div>
+          <div><span class="lg-dot lg-ag-arr"></span>已抵達</div>
+          <div><span class="lg-dot lg-ag-ambient"></span>背景常態車流</div>
+          <div><span class="lg lg-dest"></span>目的地（球場）</div>
+        </div>
+
+        <!-- 浮動聊天機器人(地圖左下角):圓鈕 → 彈出對話框 -->
+        <button id="chat-fab" class="chat-fab" title="Assistant" aria-label="Open assistant"><i class="ti ti-message-chatbot" aria-hidden="true"></i></button>
+        <div id="chat-popup" class="chat-popup" hidden>
+          <div class="chat-popup-head">
+            <span><i class="ti ti-message-chatbot" aria-hidden="true"></i> Assistant</span>
+            <button id="chat-popup-close" class="mini-btn" title="Close" aria-label="Close chat"><i class="ti ti-x" aria-hidden="true"></i></button>
+          </div>
+          <div class="chat-wrap">
+            <div class="seg seg-sm">
+              <button id="chat-mode-ask" class="seg-btn active"><i class="ti ti-help-circle" aria-hidden="true"></i> 問（唯讀）</button>
+              <button id="chat-mode-act" class="seg-btn"><i class="ti ti-wand" aria-hidden="true"></i> 介入</button>
+            </div>
+            <p class="hint" id="chat-hint">暫停時詢問當前路況（唯讀）。</p>
+            <div class="chat-chips" id="chat-chips"></div>
+            <div id="chat-log" class="chat-log"></div>
+            <div class="chat-input">
+              <input id="chat-text" type="text" placeholder="輸入問題後按 Enter…" />
+              <button id="chat-send" class="seg-btn"><i class="ti ti-send" aria-hidden="true"></i></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 可拖曳分隔條：調整底部面板高度（雙擊還原） -->
+      <div class="gutter gutter-h" id="gutter-dock" title="拖曳調整高度，雙擊還原"></div>
+
+      <!-- 底部資料面板（可收合） -->
+      <div class="dock" id="dock">
+        <div class="dock-head">
+          <div class="tabbar">
+            <button class="tab-btn active" data-tab="live"><i class="ti ti-chart-line" aria-hidden="true"></i> 即時</button>
+            <button class="tab-btn" data-tab="analysis"><i class="ti ti-chart-histogram" aria-hidden="true"></i> 分析</button>
+            <button class="tab-btn" data-tab="log"><i class="ti ti-terminal-2" aria-hidden="true"></i> 日誌</button>
+          </div>
+          <button id="btn-dock-toggle" class="dock-toggle" data-tip="收合 / 展開"><i class="ti ti-chevron-down" aria-hidden="true"></i></button>
+        </div>
+
+        <div class="dock-body">
+          <div class="tab-pane active" id="tab-live">
+            <div class="chart-grid">
+              <section class="chart-card"><h3>壅塞趨勢</h3><div class="chart-box"><canvas id="chart-congestion"></canvas></div></section>
+              <section class="chart-card"><h3>抵達進度</h3><div class="chart-box"><canvas id="chart-arrived"></canvas></div></section>
+              <section class="chart-card"><h3>行為模式分佈（累積）</h3><div class="chart-box"><canvas id="chart-mode"></canvas></div></section>
+            </div>
+          </div>
+
+          <div class="tab-pane" id="tab-analysis">
+            <section id="analysis-card" style="display:none">
+              <h3 class="sub layer-tag">① 事件層（只算前往球場的事件車）</h3>
+              <div id="analysis-summary" class="analysis-summary"></div>
+              <div class="chart-grid">
+                <section class="chart-card"><h3 class="sub">抵達曲線（累積 / 每步抵達率）</h3><div class="chart-box"><canvas id="chart-arrival"></canvas></div></section>
+                <section class="chart-card"><h3 class="sub">旅行時間分布（分鐘）</h3><div class="chart-box"><canvas id="chart-traveltime"></canvas></div></section>
+                <section class="chart-card"><h3 class="sub">出發地分布（Top，實際 vs 重力期望）</h3><div class="chart-box"><canvas id="chart-od"></canvas></div></section>
+              </div>
+              <h3 class="sub layer-tag">② 路網層（事件車＋背景車，交通局視角）</h3>
+              <div id="network-summary" class="analysis-summary"></div>
+              <div class="chart-grid">
+                <section class="chart-card"><h3 class="sub">路網車流量隨時間（事件 vs 背景，堆疊）</h3><div class="chart-box"><canvas id="chart-volume"></canvas></div></section>
+                <section class="chart-card chart-card-wide"><h3 class="sub">Top 瓶頸路段（整趟尖峰 V/C 與服務水準）</h3><div id="bottleneck-table" class="bottleneck-table"></div></section>
+              </div>
+
+              <h3 class="sub layer-tag">③ 散場層（宣告散場後才有資料）</h3>
+              <div id="egress-summary" class="analysis-summary"></div>
+              <div class="chart-grid">
+                <section class="chart-card"><h3 class="sub">疏散曲線（累積返家 / 每步離場）</h3><div class="chart-box"><canvas id="chart-egress"></canvas></div></section>
+                <section class="chart-card"><h3 class="sub">散場旅行時間分布（分鐘）</h3><div class="chart-box"><canvas id="chart-egress-travel"></canvas></div></section>
+                <section class="chart-card"><h3 class="sub">返家地分布（Top）</h3><div class="chart-box"><canvas id="chart-egress-od"></canvas></div></section>
+              </div>
+
+              <h3 class="sub layer-tag">④ 車流監測器（放置在路上的計數器）</h3>
+              <label class="field">
+                <span>顯示流量類型</span>
+                <div class="select-wrap"><i class="ti ti-filter" aria-hidden="true"></i><select id="detector-view">
+                  <option value="total">總車流量</option>
+                  <option value="car">汽車</option>
+                  <option value="moto">機車</option>
+                  <option value="event">事件車</option>
+                  <option value="ambient">背景車</option>
+                </select></div>
+              </label>
+              <div id="detector-analysis"></div>
+              <div class="chart-grid">
+                <section class="chart-card chart-card-wide"><h3 class="sub">監測器流量隨時間（每步通過數）</h3><div class="chart-box"><canvas id="chart-detectors"></canvas></div></section>
+              </div>
+
+              <h3 class="sub layer-tag">⑤ 匯出 GIS 圖層（給交通局 QGIS/ArcGIS 分析）</h3>
+              <div class="gis-export">
+                <div class="select-wrap"><i class="ti ti-map-2" aria-hidden="true"></i><select id="gis-layer">
+                  <option value="los">道路服務水準 LOS</option>
+                  <option value="flow">車流量</option>
+                  <option value="congestion">壅塞程度</option>
+                  <option value="detectors">監測器點位</option>
+                  <option value="all">全部圖層</option>
+                </select></div>
+                <button id="btn-gis-export" class="btn"><i class="ti ti-download" aria-hidden="true"></i> 下載 Shapefile</button>
+                <button id="btn-analysis-csv" class="btn"><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> 下載分析數據 CSV</button>
+              </div>
+
+              <h3 class="sub layer-tag">⑥ 匯出驗證 CSV（對比真實監視器）</h3>
+              <div class="gis-export">
+                <div class="select-wrap"><i class="ti ti-calendar" aria-hidden="true"></i><select id="val-case">
+                  <option value="weekend">週末 weekend（14:00 起）</option>
+                  <option value="weekday">平日 weekday（16:30 起）</option>
+                </select></div>
+                <button id="btn-val-export" class="btn"><i class="ti ti-download" aria-hidden="true"></i> 下載驗證 CSV（事件車）</button>
+              </div>
+            </section>
+            <p class="hint dock-empty" id="analysis-empty">模擬完成後在此顯示交通分析。</p>
+          </div>
+
+          <div class="tab-pane" id="tab-log">
+            <div class="log-grid">
+              <section class="log-col">
+                <div class="log-col-head"><h3><i class="ti ti-terminal-2" aria-hidden="true"></i> 系統日誌</h3>
+                  <button id="btn-clear-log" class="mini-btn" data-tip="清除日誌"><i class="ti ti-trash" aria-hidden="true"></i></button></div>
+                <div id="system-log" class="system-log"></div>
+              </section>
+              <section class="log-col">
+                <div class="log-col-head"><h3><i class="ti ti-brain" aria-hidden="true"></i> 決策日誌（即時）</h3></div>
+                <div id="decision-health" class="hint"></div>
+                <div id="decision-output" class="decision-output">尚無決策（LLM 核心、壅塞觸發時才會重決）。</div>
+                <p class="hint">LLM 壅塞觸發重決的車與原因 + 解析健康度。</p>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 右：Vehicle Inspector(專屬 dock)── -->
+    <aside class="panel panel-right">
+      <section class="card">
+        <h2><i class="ti ti-car" aria-hidden="true"></i> Vehicle inspector</h2>
+        <p class="hint">點地圖上的車輛查看狀態。</p>
+        <div id="agent-inspect" class="inspect">尚未選取。</div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- ── 底部：Timeline 進度 scrubber(唯讀)── -->
+  <div class="timeline" id="timeline">
+    <div class="tl-head">
+      <span class="tl-label">Timeline</span>
+      <span class="tl-phase active" id="tl-phase-ingress">進場</span>
+      <span class="phase-arrow">→</span>
+      <span class="tl-phase" id="tl-phase-egress">散場</span>
+      <span class="tl-spacer"></span>
+      <span class="tl-time" id="tl-elapsed">0 分</span>
+      <span class="tl-time" id="tl-progress">0 / 0</span>
+    </div>
+    <div class="tl-track" id="tl-track">
+      <div class="tl-fill" id="tl-fill"></div>
+      <svg class="tl-spark" viewBox="0 0 600 14" preserveAspectRatio="none" aria-hidden="true"><polyline id="tl-spark-line" points="" fill="none" stroke="#7aa7c6" stroke-width="1.4"/></svg>
+      <div class="tl-head-pos" id="tl-head-pos" style="left:0%"></div>
+      <div class="tl-knob" id="tl-knob" style="left:0%"></div>
+    </div>
+  </div>
+
+  <!-- ── 底部：QGIS 式狀態列 ── -->
+  <div class="statusbar" id="statusbar">
+    <span id="sb-coord">—</span>
+    <span id="sb-zoom">Zoom —</span>
+    <span>EPSG:4326</span>
+    <span id="sb-scenario" class="sb-em">—</span>
+    <span class="sb-spacer"></span>
+    <span id="sb-cycle">—</span>
+    <span id="sb-conn" class="sb-off">● offline</span>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <div id="prompt-modal" class="modal" style="display:none">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2>編輯 Prompts（即時生效，可還原）</h2>
+        <button id="prompt-close" class="icon-btn" aria-label="關閉"><i class="ti ti-x" aria-hidden="true"></i></button>
+      </div>
+      <div id="prompt-fields"></div>
+    </div>
+  </div>
+
+  <div id="util-modal" class="modal" style="display:none">
+    <div class="modal-box">
+      <div class="modal-head"><h2 id="util-title"></h2><button id="util-close" class="icon-btn" aria-label="關閉"><i class="ti ti-x" aria-hidden="true"></i></button></div>
+      <div id="util-body"></div>
+    </div>
+  </div>
+
+  <!-- i18n：UI 介面文字中→英(論文截圖用);必須在其他前端模組之前載入(頂層用到 T()) -->
+  <script src="i18n.js"></script>
+  <!-- 執行期設定（CARTO 底圖 key）：由後端從環境變數產生，key 不進 repo -->
+  <script src="runtime-config.js"></script>
+  <!-- 選用 demo 存取 token（後端設 DEMO_TOKEN 時才需要）：須在 simulation.js / app.js 之前載入 -->
+  <script src="demo-auth.js"></script>
+  <script src="map.js"></script>
+  <script src="charts.js"></script>
+  <script src="simulation.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

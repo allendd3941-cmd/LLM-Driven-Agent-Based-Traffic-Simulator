@@ -1,0 +1,203 @@
+"""start_demo.sh 的預設：
+- vLLM 記憶體：兩個模型共用 GPU 才把 7B 降到 0.70；只開 7B 時維持 0.95。
+- 對外暴露（方案 A：筆電經 SSH 通道連回伺服器）：vLLM 與網頁預設只聽本機 127.0.0.1，可用 VLLM_HOST / WEB_HOST 覆寫。
+
+只取出腳本開頭的「設定變數」區塊（純變數指派、無副作用）在 bash 中求值，不啟動任何程式。
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[1] / "start_demo.sh"
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+
+
+_VARS = ("MODEL", "GPU_UTIL", "SMALL_MODEL", "SMALL_GPU_UTIL", "VLLM_HOST", "WEB_HOST")
+
+
+def _config_block() -> str:
+    lines = _SCRIPT.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, s in enumerate(lines) if s.startswith('MODEL="${MODEL:-'))
+    end = next(i for i, s in enumerate(lines) if s.startswith('VLLM_WAIT_S="'))
+    return "\n".join(lines[start:end + 1])
+
+
+def _eval(env_overrides: dict[str, str], unset: tuple[str, ...] = ()) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items()
+           if k not in _VARS and k not in unset}
+    env.update(env_overrides)
+    script = "set -euo pipefail\n" + _config_block() + \
+        '\nprintf "%s|" ' + " ".join(f'"${{{v}:-}}"' for v in _VARS) + "\n"
+    out = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True).stdout
+    return dict(zip(_VARS, out.split("|")))
+
+
+def test_default_two_models_share_gpu():
+    v = _eval({})
+    assert v["SMALL_MODEL"] == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert v["GPU_UTIL"] == "0.70" and v["SMALL_GPU_UTIL"] == "0.20"
+    assert float(v["GPU_UTIL"]) + float(v["SMALL_GPU_UTIL"]) < 1.0
+
+
+def test_7b_only_keeps_full_gpu_utilization():
+    v = _eval({"SMALL_MODEL": ""})
+    assert v["SMALL_MODEL"] == ""
+    assert v["GPU_UTIL"] == "0.95"
+
+
+def test_explicit_gpu_util_wins_in_both_modes():
+    assert _eval({"GPU_UTIL": "0.80"})["GPU_UTIL"] == "0.80"
+    assert _eval({"GPU_UTIL": "0.80", "SMALL_MODEL": ""})["GPU_UTIL"] == "0.80"
+
+
+def test_default_binds_vllm_and_web_to_localhost_only():
+    v = _eval({})
+    assert v["VLLM_HOST"] == "127.0.0.1"
+    assert v["WEB_HOST"] == "127.0.0.1"
+
+
+def test_hosts_can_be_overridden():
+    v = _eval({"VLLM_HOST": "0.0.0.0", "WEB_HOST": "0.0.0.0"})
+    assert v["VLLM_HOST"] == "0.0.0.0" and v["WEB_HOST"] == "0.0.0.0"
+
+
+def test_servers_are_launched_with_the_configured_hosts():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    serve = text[text.index("vllm.entrypoints.cli.main serve"):]
+    serve = serve[:serve.index("&\n")]
+    assert '--host "$VLLM_HOST"' in serve
+    web = text[text.index("python -m uvicorn llm_abm_simulator.web.app:app"):]
+    assert '--host "$WEB_HOST"' in web
+    assert "--host 0.0.0.0" not in web
+
+
+# ---------------------------------------------------------------------------
+# 結束清理：Ctrl+C 後兩個 vLLM 都要關掉（假 vLLM＝setsid 起的 bash，不碰 GPU）
+# ---------------------------------------------------------------------------
+def _cleanup_funcs() -> str:
+    lines = _SCRIPT.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, s in enumerate(lines) if s.startswith("ok()"))
+    end = next(i for i, s in enumerate(lines) if s.startswith("# start_vllm"))
+    return "\n".join(lines[start:end])
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_second_ctrl_c_during_cleanup_still_stops_both_vllms(tmp_path):
+    # 1.5B 收到 TERM 後要 3 秒才結束（模擬 vLLM 慢慢收尾）；清理途中再按一次 Ctrl+C，7B 也必須被關掉。
+    # 終端機的 Ctrl+C 送給整個前景程序群組 → 腳本跑在自己的群組，對整群送 SIGINT（假 vLLM 各自 setsid，收不到）。
+    pids = tmp_path / "pids"
+    script = "set -euo pipefail\n" + _cleanup_funcs() + f"""
+setsid bash -c 'trap "sleep 3; exit 0" TERM; while :; do sleep 0.2; done' </dev/null >/dev/null 2>&1 &
+SMALL_VLLM_PID=$!
+setsid bash -c 'while :; do sleep 0.2; done' </dev/null >/dev/null 2>&1 &
+VLLM_PID=$!
+echo "$SMALL_VLLM_PID $VLLM_PID" > {pids}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+while :; do sleep 0.2; done
+"""
+    proc = subprocess.Popen(["bash", "-c", script], start_new_session=True,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(50):
+            if pids.exists() and len(pids.read_text().split()) == 2:
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        os.killpg(proc.pid, signal.SIGINT)      # 第一次 Ctrl+C → 開始清理（先關 1.5B）
+        time.sleep(1.0)
+        try:
+            os.killpg(proc.pid, signal.SIGINT)  # 清理途中第二次 Ctrl+C
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=60)
+        small, big = (int(x) for x in pids.read_text().split())
+        for _ in range(20):                     # 給 TERM 一點時間生效
+            if not _alive(big) and not _alive(small):
+                break
+            time.sleep(0.25)
+        assert not _alive(big), "7B 沒被關掉（第二次 Ctrl+C 中斷了清理）"
+        assert not _alive(small), "1.5B 沒被關掉"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for p in pids.read_text().split() if pids.exists() else []:
+            try:
+                os.killpg(int(p), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+def test_vllm_does_not_inherit_script_port_variables():
+    # vLLM 自己會讀 VLLM_PORT（內部埠的起點）→ 使用者在命令列設 VLLM_PORT=8001 時會搶到 1.5B 的 8002。
+    text = _SCRIPT.read_text(encoding="utf-8")
+    launch = next(s for s in text.splitlines() if "vllm.entrypoints.cli.main serve" in s)
+    assert launch.lstrip().startswith("env ") and "-u VLLM_PORT" in launch
+
+
+def test_web_log_tee_survives_ctrl_c():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert 'tee -i "$WEB_LOG"' in text
+
+
+def test_missing_persona_pool_only_warns():
+    """全新 clone 沒有 output/（gitignore）→ 人物池不存在；網頁第一次啟動會用 LLM 自動生成，啟動前檢查不可擋下。"""
+    lines = [s for s in _SCRIPT.read_text(encoding="utf-8").splitlines() if "人物池不存在" in s]
+    assert lines, "start_demo.sh 應檢查人物池"
+    assert all(s.lstrip().startswith("|| warn ") for s in lines), lines
+
+
+def _allowed_hosts(env_overrides: dict[str, str]) -> str:
+    """跑腳本中「ALLOWED_HOSTS」區塊（is_loopback + 該區塊），回傳匯出的值。"""
+    lines = _SCRIPT.read_text(encoding="utf-8").splitlines()
+    loop = next(s for s in lines if s.startswith("is_loopback()"))
+    start = next(i for i, s in enumerate(lines) if s.startswith("# 對外開放時"))
+    end = next(i for i, s in enumerate(lines) if s.startswith("export ALLOWED_HOSTS"))
+    script = "set -euo pipefail\n" + loop + "\n" + "\n".join(lines[start:end + 1]) + '\nprintf "%s" "$ALLOWED_HOSTS"\n'
+    env = {k: v for k, v in os.environ.items() if k not in ("ALLOWED_HOSTS", "WEB_HOST")}
+    env.update(env_overrides)
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True).stdout
+
+
+def test_allowed_hosts_empty_when_local_only():
+    assert _allowed_hosts({"WEB_HOST": "127.0.0.1"}) == ""
+
+
+def test_allowed_hosts_lists_this_machine_when_exposed():
+    import socket
+    assert socket.gethostname() in _allowed_hosts({"WEB_HOST": "0.0.0.0"}).split(",")
+
+
+def test_allowed_hosts_explicit_value_wins():
+    assert _allowed_hosts({"WEB_HOST": "0.0.0.0", "ALLOWED_HOSTS": "demo.lan"}) == "demo.lan"
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("CARTO_KEY=abc123", "abc123"),
+    ('CARTO_KEY="abc123"', "abc123"),
+    ("  CARTO_KEY = 'abc123'  ", "abc123"),
+    ("CARTO_KEY=abc123 # my key", "abc123"),
+    ("CARTO_KEY=abc123\r", "abc123"),
+])
+def test_carto_key_parsed_from_env_file(tmp_path, line, expected):
+    src = next(s for s in _SCRIPT.read_text(encoding="utf-8").splitlines() if "CARTO_KEY=$(sed" in s).strip()
+    (tmp_path / ".env").write_text("OTHER=1\n" + line + "\n", encoding="utf-8")
+    script = "set -euo pipefail\n" + src + '\nprintf "%s" "$CARTO_KEY"\n'
+    out = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    assert out == expected

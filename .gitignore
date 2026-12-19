@@ -1,0 +1,59 @@
+#設定檔
+.env
+.env.*
+!.env.example
+
+#環境檔
+.venv
+venv/
+
+#快取檔
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+#build 產物（uv/pip 安裝時自動重建，不應追蹤）
+*.egg-info/
+build/
+dist/
+
+#本機輸出檔
+output/
+*.log
+
+#OSMnx HTTP 快取（路網下載時產生）
+cache/
+
+#全台南路網 graphml：檔案大，不進 repo；首次啟動 osmnx 依縣界自動下載建檔（需連網），之後讀檔。
+#要重建：刪掉此檔再啟動，或 python -m llm_abm_simulator.spatial.build_roads
+data/tainan_roads.graphml
+
+#編輯器與系統檔
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+#Claude Code 本機個人設定
+.claude/
+
+#large data files (if any, e.g., for testing)
+data/traffic_light/logs/
+data/traffic_light/metadata/
+data/traffic_light/processed/
+data/traffic_light/raw/
+data/traffic_light/shapefile/
+
+# QGIS 檢視用：由 data/tainan_roads.graphml 轉出的路網 shapefile（可重生、不進 repo）
+data/tainan_roads.shp
+data/tainan_roads.shx
+data/tainan_roads.dbf
+data/tainan_roads.prj
+data/tainan_roads.cpg
+
+# 個人開發用容器（含開發工具），不公開
+dockerfile.dev.local
