@@ -1,0 +1,39 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+.vllm-env/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime output and caches
+output/
+cache/
+*.log
+
+# Tainan road network: downloaded from OSM on first run (see docs/DATA.md)
+data/tainan_roads.*
+
+# Intermediate files of the traffic signal pipeline
+data/traffic_light/logs/
+data/traffic_light/metadata/
+data/traffic_light/processed/
+data/traffic_light/raw/
+data/traffic_light/shapefile/
+
+# Editors, OS and local overrides
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.local

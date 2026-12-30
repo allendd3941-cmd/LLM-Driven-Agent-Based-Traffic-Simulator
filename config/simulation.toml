@@ -1,0 +1,276 @@
+# Simulation parameters. Keys map to the dataclass fields in src/llm_abm_simulator/config.py; a missing key,
+# or a missing file, falls back to the defaults there. Restart the server to apply changes.
+# "Legacy engine only" marks keys without effect on the default UXsim engine (see docs/ARCHITECTURE.md).
+# LLM connection settings (vLLM URLs, model) are in .env, read by src/llm_server/llm_config.py.
+
+# Simulated time
+[time]
+max_steps = 60  # number of cycles in a run
+step_minutes = 1  # simulated minutes per cycle
+
+# Event vehicles, origins and destination
+[agents]
+nb_agents = 0  # initial number of event vehicles; adjustable in the UI within the [ui] limits
+destination_town_name = "安定區"  # destination district label when the active scenario sets none
+default_origin_town = "東區"  # origin district when none can be parsed or assigned
+county_name = "臺南市"  # county label when the district shapefile has no county column
+
+# Perception, movement and arrival
+[perception]
+perception_radius_m = 300.0  # radius for counting nearby vehicles, m
+arrival_distance_threshold_m = 100  # distance counted as arrived, m; legacy engine only
+arrival_radius_m = 600  # arrival circle around the stadium, m; its nodes are the event destinations
+arrival_gates_per_car = 5  # each vehicle picks one of the K circle nodes nearest its origin; 1 = the nearest
+crowded_speed_factor = 0.55  # speed multiplier in congestion, (0, 1]; legacy engine only
+missing_road_speed_cap_kmh = 60.0  # speed cap on links without a speed limit, km/h; legacy engine only
+# congestion_proxy (0..1) at or above this counts as congested: it triggers LLM re-decisions and defines the
+# links that avoid_congestion avoids on UXsim.
+crowded_road_threshold = 0.6
+nearby_mode = "grid"  # nearby-vehicle count: "grid" (approximate, O(n)) | "exact" (pairwise, O(n²))
+town_mode = "node"  # current district: "node" (lookup by node, O(1)) | "exact" (O(vehicles × districts))
+
+# Initial movement preferences. Weights are relative to each other and only the legacy engine routes on them.
+[movement]
+default_vehicle_type = "car"  # "car" | "motorcycle"
+default_desired_speed_kmh = 40.0  # desired speed, km/h
+default_speed_car_kmh = 45.0  # preferred car speed, km/h; only passed to the LLM initialization prompt
+default_speed_moto_kmh = 35.0  # preferred motorcycle speed, km/h; only passed to the same prompt
+default_route_randomness = 0.15  # random link-cost variation, +/- fraction; legacy engine only
+default_comfort_weight = 0.20  # legacy engine only
+default_time_weight = 0.45  # legacy engine only
+default_distance_weight = 0.25  # legacy engine only
+default_capacity_weight = 0.10  # legacy engine only
+# Preferred OSM highway types, most preferred first; only passed to the LLM initialization prompt
+default_road_type_preference = ["primary", "secondary", "tertiary", "residential"]
+
+# Action modes. Every [action_modes.*] key is legacy engine only; UXsim maps the mode names to its own
+# route-choice parameters. See docs/AGENT_DECISIONS.md.
+#   desired_speed_kmh     desired speed, km/h
+#   *_weight              relative routing weights for time, distance, comfort and capacity
+#   congestion_penalty    multiplies link cost by (1 + penalty * congestion); 0 = off
+#   avoid_threshold       links with congestion_proxy above this are nearly closed; >= 1 = off
+#   road_class_bias       > 0 favours major roads; 0 = off
+#   recompute_on_crowded  reroute in congestion (true | false)
+#   route_randomness      seeded random link-cost variation, +/- fraction
+
+[action_modes.fast]  # shortest time
+desired_speed_kmh = 100.0
+time_weight = 0.70
+distance_weight = 0.20
+comfort_weight = 0.05
+capacity_weight = 0.05
+route_randomness = 0.05
+
+[action_modes.tolerate_congestion]  # keeps its route in congestion
+desired_speed_kmh = 80.0
+time_weight = 0.55
+distance_weight = 0.30
+comfort_weight = 0.10
+capacity_weight = 0.05
+recompute_on_crowded = false
+route_randomness = 0.05
+
+[action_modes.avoid_congestion]  # routes around congested links
+desired_speed_kmh = 80.0
+time_weight = 0.20
+distance_weight = 0.10
+comfort_weight = 0.25
+capacity_weight = 0.45
+congestion_penalty = 3.0
+avoid_threshold = 0.6
+route_randomness = 0.20
+
+# Road metrics
+[roads]
+active_road_min_flow = 1  # vehicles on a link for it to count as active in the metrics
+
+# Decision core of the event vehicles; switchable in the UI (see decisions/registry.py). The rule-based core
+# also sets every vehicle's initial mode and always drives background vehicles. If an LLM call fails, vehicles
+# keep their current mode.
+[llm]
+use_llm = true  # core at startup: true = LLM (needs vLLM) | false = rule-based
+
+# Trip memory: thresholds that turn measured values into qualitative labels. The label texts are in
+# domain/agent.py. See docs/AGENT_DECISIONS.md.
+[memory]
+feel_congested_proxy = 0.6  # congestion_proxy (0..1) of the current step at or above this: congested
+feel_normal_proxy = 0.3  # at or above this: normal; below: smooth
+moved_stalled_kmh = 5.0  # effective speed (displacement / step duration) below this, km/h: stalled
+moved_slow_kmh = 15.0  # below this, km/h: slow; otherwise moving
+smoothness_rough_proxy = 0.6  # mean congestion_proxy (0..1) of the trip at or above this: rough
+smoothness_mid_proxy = 0.3  # at or above this: medium; below: smooth
+congested_spots_max = 5  # maximum number of congested places remembered per trip
+distance_decimals = 1  # decimals of the remaining distance (km)
+
+# Perception text sent to the LLM. Congestion labels reuse the feel_* thresholds of [memory].
+# See docs/AGENT_DECISIONS.md.
+[perception_context]
+hotspots_top_k = 5  # number of most congested districts listed
+lookahead_distance_m = 500  # look-ahead along the path, m; legacy engine only (UXsim uses the next link)
+speed_free_ratio = 0.8  # speed / speed limit at or above this: free flow
+speed_slow_ratio = 0.5  # at or above this: slightly slow; below: congested
+
+# Persona pool, generated by the LLM in batches on first use and saved for reuse; the UI can regenerate it.
+[profile]
+pool_size = 500  # number of personas; larger fleets reuse them in turn
+
+# Scaling of LLM decisions: a vehicle re-decides its action mode only when it meets congestion on or ahead of
+# its link. See docs/AGENT_DECISIONS.md.
+[scaling]
+event_triggered_decisions = true  # false = decide for every event vehicle in every step
+cooldown_minutes = 10  # minimum simulated minutes between two LLM decisions of the same vehicle
+reroute_cooldown_minutes = 10  # minimum simulated minutes between two reroutes of the same vehicle
+batch_size = 100  # maximum agents per LLM batch, further limited by [llm_budget]
+concurrency = 96  # batches sent in parallel
+cache_network = true  # share the parsed network across connections and resets; does not change results
+init_workers = 16  # processes for the initial routing, <= 1 = single process; legacy engine only
+parallel_init_min_agents = 200  # vehicles needed to use those processes; legacy engine only
+route_trees = true  # route with shortest-path trees, false = per vehicle; changes results; legacy engine only
+profile_steps = true  # log the time spent in each phase of a step; does not change results
+
+# LLM token budget: limits the batch size so that prompt and output fit in max_model_len.
+# `python -m llm_abm_simulator.calibrate` prints measured values. See docs/AGENT_DECISIONS.md.
+[llm_budget]
+max_model_len = 8192  # tokens per request; must match vLLM --max-model-len
+reserve_output_tokens = 1024  # tokens reserved for the output
+prompt_overhead_tokens = 800  # estimated fixed prompt cost (template and global state), tokens
+chars_per_token = 2.0  # characters per token used for estimates (conservative)
+
+# Event-trip origins: a gravity model over the district populations in data/gis/town_population.csv.
+# When disabled, or without population data, the persona or rule-based origin is used. See docs/DEMAND.md.
+[demand]
+enabled = true  # true | false
+beta = 0.08  # distance decay; larger concentrates origins near the venue
+decay = "exp"  # "exp": exp(-beta * d_km) | "power": d_km^(-beta)
+min_distance_km = 0.5  # lower bound of the distance, km
+# Destination pool: ceil(population / this) nodes per district; <= 0 disables it. Pairs with
+# [uxsim].sparse_route_search.
+dest_pool_per_capita = 1000
+
+# Background traffic: rule-based vehicles without memory, from a production-constrained gravity model using
+# [demand].beta and decay. Disabled without population data. See docs/DEMAND.md.
+[ambient]
+enabled = true  # true | false
+count = 0  # steady-state number of background vehicles; adjustable in the UI from 0 to max_count
+respawn = true  # true = start a new trip on arrival | false = stop
+max_count = 100000  # upper limit for the UI and interventions
+
+# Staggered departures of event vehicles, drawn with the seed. See docs/DEMAND.md.
+[departure]
+window_minutes = 30  # departure window, simulated minutes; 0 = all depart at once
+profile = "uniform"  # "uniform" | "front_loaded" (mostly early) | "peak" (mostly near game time)
+
+# Egress: after it is declared in the UI, event vehicles at the stadium leave for home. See docs/DEMAND.md.
+[egress]
+destination = "residence"  # "residence" (home district; sampled by population if unknown) | "origin"
+window_minutes = 5  # window over which departures are spread, simulated minutes
+profile = "peak"  # "peak" (mostly at the start) | "uniform" | "gradual" (mostly late)
+# Maximum run extension after egress is declared, simulated minutes; 0 = none. The run ends early once all
+# vehicles are home. UXsim reserves this time, and its memory, when the world is built.
+extend_minutes = 60
+
+# RAG knowledge base, used by LLM decisions and persona generation
+[rag]
+# Files loaded at startup, absolute or relative to the project root; [] = none. The demo file is fictional.
+preload = ["data/rag/demo_knowledge_stadium_traffic_en.md"]
+
+# Reproducibility
+[reproducibility]
+seed = 42  # the same seed gives the same trajectories
+
+# Road network source
+[network]
+allow_osm_download = true  # download from OSM when data/tainan_roads.graphml is missing
+synthetic_grid_size = 12  # nodes per side of the fallback synthetic grid
+
+# Traffic signals. Nodes, phase axes and offsets come from data/tainan_signals.json; without it there are no
+# signals. The timings are synthetic because no real plans are published. See spatial/signals.py.
+[signals]
+enabled = true  # true | false
+cycle_s = 90.0  # cycle length, s; each of the two phases gets half
+yellow_s = 3.0  # all-red time at the end of each phase, s, < cycle_s / 2; not applied by UXsim physics
+
+# Control ranges for the UI, also enforced by the backend
+[ui]
+speed_min = 0.5  # speed_*: playback speed limits of the backend set_speed command; not shown in the UI
+speed_max = 5.0
+speed_step = 0.5
+speed_default = 1.0
+agents_min = 5  # agents_*: number of event vehicles
+agents_max = 25000
+agents_step = 5
+render_individual_max = 1500  # above this many vehicles, only those in the viewport are sent to the map
+agent_min_zoom = 14  # and none when the map zoom is below this level
+queue_render = true  # spread vehicles stopped at a node along the approach link; display only
+steps_min = 6  # steps_*: number of cycles in a run; applies after a reset
+steps_max = 240
+steps_step = 6
+step_minutes_options = [1, 2, 5, 10]  # choices for the minutes per cycle; applies after a reset
+
+# Speed limits (km/h) and lanes per OSM highway type, used only where OSM has no maxspeed or lanes tag.
+# Capacity follows from [uxsim].jam_density x lanes. The values are stored in the graphml, so rebuild it after
+# a change:
+#   python -m llm_abm_simulator.spatial.build_roads [--synthetic]
+[highway_specs.motorway]
+speed_car = 150
+speed_moto = 150
+lanes = 6
+
+[highway_specs.trunk]
+speed_car = 100
+speed_moto = 100
+lanes = 6
+
+[highway_specs.primary]
+speed_car = 100
+speed_moto = 100
+lanes = 6
+
+[highway_specs.secondary]
+speed_car = 100
+speed_moto = 100
+lanes = 6
+
+[highway_specs.tertiary]
+speed_car = 100
+speed_moto = 100
+lanes = 4
+
+[highway_specs.residential]
+speed_car = 80
+speed_moto = 80
+lanes = 4
+
+[highway_specs.unclassified]
+speed_car = 80
+speed_moto = 80
+lanes = 4
+
+[highway_specs.service]
+speed_car = 70
+speed_moto = 70
+lanes = 4
+
+# Highway types not listed above
+[highway_specs.default]
+speed_car = 80
+speed_moto = 80
+lanes = 4
+
+# UXsim engine (the default); ignored with LLM_ABM_ENGINE=legacy
+[uxsim]
+deltan = 1  # vehicles per platoon; per-vehicle decisions need 1; env UXSIM_DELTAN overrides it
+jam_density = 0.2  # jam density, veh/m/lane
+dev_crop_km = 0  # crop radius around the stadium, km; 0 = whole city; env UXSIM_DEV_CROP_KM overrides it
+reaction_time = 1  # car-following reaction time, s
+route_choice_principle = "homogeneous_DUO"  # dynamic user optimum; UXsim's heterogeneous_DUO is incomplete
+duo_update_time = 1800  # interval between route updates, s
+duo_update_weight = 0.5  # weight of the new shortest path in each update, 0..1
+duo_noise = 0.01  # random noise in route choice; unused when hard_deterministic_mode = true
+route_choice_update_gradual = false  # update route-choice ratios gradually (true | false)
+instantaneous_TT_timestep_interval = 5  # time steps between updates of the link travel times used for routing
+no_cyclic_routing = true  # forbid visiting the same node twice
+hard_deterministic_mode = true  # always take the shortest path, without randomness (reproducible)
+sparse_route_search = true  # search routes only to destinations in use; same results, faster at city scale
+vehicle_logging_interval = -1  # trajectory log: -1 = off (saves memory) | 1 = every step | n = every n steps
+reduce_memory_route_pref = true  # delete a vehicle's route preferences on arrival to save memory
